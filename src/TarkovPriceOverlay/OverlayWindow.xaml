@@ -34,8 +34,12 @@
             </Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,12,0">
               <TextBlock Text="FLEA / 跳蚤" Foreground="#898981" FontFamily="Consolas" FontSize="9"/>
-              <TextBlock x:Name="FleaText" FontFamily="Consolas" FontSize="18"
-                         FontWeight="Bold" Foreground="#D9BD77" Margin="0,2,0,0"/>
+              <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                <TextBlock x:Name="FleaText" FontFamily="Consolas" FontSize="18"
+                           FontWeight="Bold" Foreground="#D9BD77"/>
+                <TextBlock x:Name="FleaChangeText" FontFamily="Consolas" FontSize="11"
+                           FontWeight="Bold" Foreground="#91C78F" Margin="7,3,0,0"/>
+              </StackPanel>
             </StackPanel>
             <Border Grid.Column="1" Background="#383A35"/>
             <StackPanel Grid.Column="2" Margin="12,0,0,0">
@@ -45,7 +49,10 @@
               <TextBlock x:Name="TraderNameText" Foreground="#777B70" FontSize="9"/>
             </StackPanel>
           </Grid>
+          <TextBlock x:Name="SaleEstimateText" Margin="0,8,0,0" Foreground="#B5B9A2"
+                     FontSize="10" TextWrapping="Wrap"/>
           <Border Height="1" Background="#393A35" Margin="0,9,0,7"/>
+          <TextBlock x:Name="TaskText" TextWrapping="Wrap" Foreground="#72E5D0" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,5" Visibility="Collapsed"/>
           <DockPanel LastChildFill="True">
             <TextBlock x:Name="UsageText" DockPanel.Dock="Right" Foreground="#91A07B"
                        FontSize="10" FontWeight="SemiBold"/>

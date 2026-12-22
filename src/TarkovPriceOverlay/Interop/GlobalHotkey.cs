@@ -17,13 +17,22 @@ public sealed class GlobalHotkey : IDisposable
 
     public void Register(Window window, string gestureText)
     {
+        var handle = new WindowInteropHelper(window).EnsureHandle();
+        var source = HwndSource.FromHwnd(handle)
+            ?? throw new InvalidOperationException("无法取得主窗口句柄，快捷键尚未启用。");
+        Register(handle, source, gestureText);
+    }
+
+    // Runtime mode has no visible MainWindow. It still needs a stable message
+    // host for WM_HOTKEY, so accept any WPF HwndSource owned by the core host.
+    public void Register(IntPtr handle, HwndSource source, string gestureText)
+    {
         Unregister();
         var gesture = Parse(gestureText);
         var modifiers = ToNativeModifiers(gesture.Modifiers);
         var key = KeyInterop.VirtualKeyFromKey(gesture.Key);
-        _handle = new WindowInteropHelper(window).EnsureHandle();
-        _source = HwndSource.FromHwnd(_handle)
-            ?? throw new InvalidOperationException("无法取得主窗口句柄，快捷键尚未启用。");
+        _handle = handle;
+        _source = source;
 
         // MOD_NOREPEAT avoids a held key starting several scans. A few keyboard
         // drivers reject that flag, so retry once without it before reporting a conflict.

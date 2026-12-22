@@ -17,6 +17,16 @@ LootPilot includes or depends on the following third-party software and model as
 
 The Apache License 2.0 text is available at <https://www.apache.org/licenses/LICENSE-2.0>.
 
+## Task reference
+
+PvP and PvE objectives, dependencies, trader and item names are derived from https://json.tarkov.dev/ (regular and pve). Refresh with scripts/tasks.mjs. Escape from Tarkov belongs to Battlestate Games.
+
 ## External data services
 
 LootPilot can request public item-price data from `api.eftarkov.com` and `api.tarkov.dev`. These services are not bundled with, operated by, or guaranteed by LootPilot. Their availability, data and terms remain controlled by their respective operators.
+
+## Community map-coordinate metadata
+
+- Source: <https://github.com/TarkovTracker/tarkovdata/blob/master/maps.json>
+- Use: world-coordinate bounds and coordinate rotation used by the experimental local map tracker
+- LootPilot does not bundle the repository's SVG map artwork. Users may supply a map image they are independently permitted to use.

@@ -88,6 +88,15 @@ public sealed class InventoryGridDetector : IInventoryGridDetector
         if (secure is not null && (backpack is null ||
             IntersectionRatio(secure.Bounds, backpack.Bounds) < 0.25))
             results.Add(secure);
+
+        // Always retain one broad, position-independent OCR surface for the
+        // carried inventory. Exact lattices above provide accurate item boxes,
+        // while this surface prevents an entire lower section from disappearing
+        // when a taller rig or a differently sized backpack shifts every section
+        // below it. InventoryScanCoordinator treats this region as an OCR-only
+        // fallback and removes matches already covered by an exact grid.
+        var carriedArea = DetectCarriedArea(frame, offsetY);
+        if (carriedArea is not null) results.Add(carriedArea);
         return results;
     }
 
@@ -138,7 +147,7 @@ public sealed class InventoryGridDetector : IInventoryGridDetector
         var sy = transform.ScaleY;
         var left = transform.X(648f);
         var top = transform.Y(145f) + verticalOffset;
-        var right = Math.Min(frame.Width, transform.X(1158f));
+        var right = Math.Min(frame.Width, transform.X(1165f));
         var bottom = Math.Min(frame.Height, transform.Y(952f) + verticalOffset);
         if (right - left < 300 || bottom - top < 400) return null;
         const int columns = 8;
@@ -146,8 +155,8 @@ public sealed class InventoryGridDetector : IInventoryGridDetector
         return new(
             Rectangle.FromLTRB(left, top, right, bottom),
             columns, rows,
-            (right - left) / (float)columns,
-            (bottom - top) / (float)rows,
+            68f * sx,
+            64f * sy,
             "随身区域", 0.86);
     }
 

@@ -1,9 +1,9 @@
-using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Threading;
-using TarkovPriceOverlay.Models;
 using TarkovPriceOverlay.Configuration;
+using TarkovPriceOverlay.Interop;
+using TarkovPriceOverlay.Models;
+using TarkovPriceOverlay.Services;
 using WinForms = System.Windows.Forms;
 
 namespace TarkovPriceOverlay;
@@ -11,38 +11,39 @@ namespace TarkovPriceOverlay;
 public partial class OverlayWindow : Window
 {
     private readonly int _durationMs;
-    public OverlayWindow(ItemPrice item, int durationMs)
+    public OverlayWindow(ItemPrice item, int durationMs, PriceStats? stats = null,
+        bool showVolatility = true, int volatilityThresholdPercent = 10,
+        int intelligenceCenter = 0, int hideoutManagement = 0, string[]? marks=null)
     {
         InitializeComponent();
         _durationMs = durationMs;
         NameText.Text = item.Name;
+        if(marks is {Length:>0})
+        {
+            TaskText.Visibility=Visibility.Visible;
+            TaskText.Text=string.Join("\n",marks.Take(4).Select(x=>"◆ "+x))+(marks.Length>4?$"\n另有 {marks.Length-4} 项需求":"");
+        }
         FleaText.Text = Money(item.FleaPrice);
+        FleaChangeText.Text = showVolatility
+            ? PriceVolatilityFormatter.Format(stats?.Change24h, volatilityThresholdPercent) ?? ""
+            : "";
         TraderText.Text = Money(item.TraderPrice);
         TraderNameText.Text = item.TraderName ?? "—";
+        SaleEstimateText.Text = FleaFeeCalculator.Describe(item, intelligenceCenter, hideoutManagement);
         PerSlotText.Text = $"每格 {Money(item.PricePerSlot)} · {item.Width}×{item.Height}";
-        UsageText.Text = string.Join("  ", new[]
-        {
-            item.UsedInTasks ? "任务用途" : null,
-            item.UsedInHideout ? "藏身处用途" : null
-        }.Where(x => x is not null));
+        UsageText.Text = marks is {Length:>0} ? "物资追踪" : "";
         SourceInitialized += (_, _) =>
-        {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            var style = GetWindowLong(hwnd, -20);
-            SetWindowLong(hwnd, -20, style | 0x00000020 | 0x08000000);
-        };
+            DpiWindowPositioning.MakeClickThrough(this);
     }
 
     public void ShowNearCursor()
     {
         var cursor = WinForms.Cursor.Position;
         var area = WinForms.Screen.FromPoint(cursor).WorkingArea;
-        Left = Math.Min(cursor.X + 24, area.Right - Width - 8);
-        Top = Math.Min(cursor.Y + 24, area.Bottom - 210);
         Show();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_durationMs) };
-        timer.Tick += (_, _) => { timer.Stop(); Close(); };
-        timer.Start();
+        PositionNear(cursor, area);
+        Dispatcher.BeginInvoke(() => PositionNear(cursor, area), DispatcherPriority.Loaded);
+        StartTimer();
     }
 
     public void ShowAtConfiguredPosition(AppSettings settings)
@@ -55,14 +56,34 @@ public partial class OverlayWindow : Window
         var area = screen.WorkingArea;
         var xRatio = Math.Clamp(settings.FixedOverlayXRatio, 0d, 1d);
         var yRatio = Math.Clamp(settings.FixedOverlayYRatio, 0d, 1d);
-        Left = Math.Clamp(area.Left + area.Width * xRatio, area.Left + 8, area.Right - Width - 8);
-        Top = Math.Clamp(area.Top + area.Height * yRatio, area.Top + 8, area.Bottom - 210);
-        ShowWithTimer();
+        Show();
+        PositionAtRatio(area, xRatio, yRatio);
+        Dispatcher.BeginInvoke(() => PositionAtRatio(area, xRatio, yRatio), DispatcherPriority.Loaded);
+        StartTimer();
     }
 
-    private void ShowWithTimer()
+    private void PositionNear(System.Drawing.Point cursor, System.Drawing.Rectangle area)
     {
-        Show();
+        var bounds = DpiWindowPositioning.GetPhysicalBounds(this);
+        var left = Math.Clamp(cursor.X + 24, area.Left + 8,
+            Math.Max(area.Left + 8, area.Right - bounds.Width - 8));
+        var top = Math.Clamp(cursor.Y + 24, area.Top + 8,
+            Math.Max(area.Top + 8, area.Bottom - bounds.Height - 8));
+        DpiWindowPositioning.MovePhysical(this, left, top);
+    }
+
+    private void PositionAtRatio(System.Drawing.Rectangle area, double xRatio, double yRatio)
+    {
+        var bounds = DpiWindowPositioning.GetPhysicalBounds(this);
+        var left = Math.Clamp((int)Math.Round(area.Left + area.Width * xRatio), area.Left + 8,
+            Math.Max(area.Left + 8, area.Right - bounds.Width - 8));
+        var top = Math.Clamp((int)Math.Round(area.Top + area.Height * yRatio), area.Top + 8,
+            Math.Max(area.Top + 8, area.Bottom - bounds.Height - 8));
+        DpiWindowPositioning.MovePhysical(this, left, top);
+    }
+
+    private void StartTimer()
+    {
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_durationMs) };
         timer.Tick += (_, _) => { timer.Stop(); Close(); };
         timer.Start();
@@ -71,6 +92,4 @@ public partial class OverlayWindow : Window
     private static string Money(int? value) => value is > 0
         ? $"{value.Value / 10_000d:0.##}万 ₽"
         : "--";
-    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
-    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 }

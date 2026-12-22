@@ -8,6 +8,8 @@ public sealed class ScanCoordinator
     private const int TightCaptureWidth = 240;
     private const int TightCaptureHeight = 180;
     private const double MaximumCursorDistance = 105d;
+    private const double MaximumTooltipDistance = 72d;
+    private const double MinimumTooltipConfidence = 0.74d;
     private readonly ScreenCaptureService _capture;
     private readonly IOcrService _ocr;
     private readonly ItemCatalogService _catalog;
@@ -28,10 +30,29 @@ public sealed class ScanCoordinator
         try
         {
             if (regions.Count == 0) return new RecognitionResult("", null, 0);
-            var mode = _settings.RecognitionMode;
+            var mode = _settings.SingleRecognitionMode;
+            var tooltipRegions = regions.Where(x => x.Kind == CapturedRegionKind.Tooltip).ToList();
+            var cursorRegion = regions.FirstOrDefault(x => x.Kind == CapturedRegionKind.Cursor)
+                ?? regions[0];
+
+            // The hover tooltip is tied to exactly one item and usually carries
+            // the complete localized name. It is therefore the safest first pass.
+            if (tooltipRegions.Count > 0)
+            {
+                var tooltipTasks = tooltipRegions.Select(region => ScanRegionAsync(region,
+                    primaryOnly: true, useAllLanguageOrders: false,
+                    scale: mode.Equals("Fast", StringComparison.OrdinalIgnoreCase)
+                        ? Math.Min(2, _settings.OcrImageScale) : _settings.OcrImageScale,
+                    parallelVariants: false, ct,
+                    preferColor: true));
+                var tooltipResults = (await Task.WhenAll(tooltipTasks)).SelectMany(x => x).ToList();
+                var tooltip = SelectBest(tooltipResults, MinimumTooltipConfidence);
+                if (tooltip.Item is not null) return tooltip;
+            }
+
             if (mode.Equals("Fast", StringComparison.OrdinalIgnoreCase))
             {
-                using var tight = CreateTightRegion(regions[0]);
+                using var tight = CreateTightRegion(cursorRegion);
                 var fast = await ScanRegionAsync(tight, primaryOnly: true,
                     useAllLanguageOrders: false, scale: Math.Min(2, _settings.OcrImageScale),
                     parallelVariants: false, ct);
@@ -40,14 +61,15 @@ public sealed class ScanCoordinator
 
             if (mode.Equals("Parallel", StringComparison.OrdinalIgnoreCase))
             {
-                var regionTasks = regions.Select(region => ScanRegionAsync(region, primaryOnly: false,
+                var regionTasks = regions.Where(x => x.Kind != CapturedRegionKind.Tooltip)
+                    .Select(region => ScanRegionAsync(region, primaryOnly: false,
                     useAllLanguageOrders: true, scale: _settings.OcrImageScale,
                     parallelVariants: true, ct));
                 var parallelResults = (await Task.WhenAll(regionTasks)).SelectMany(x => x).ToList();
                 return SelectBest(parallelResults);
             }
 
-            using var balancedTight = CreateTightRegion(regions[0]);
+            using var balancedTight = CreateTightRegion(cursorRegion);
             var firstPass = await ScanRegionAsync(balancedTight, primaryOnly: true,
                 useAllLanguageOrders: false, scale: _settings.OcrImageScale,
                 parallelVariants: false, ct);
@@ -56,7 +78,7 @@ public sealed class ScanCoordinator
                 return firstResult;
 
             var fallback = new List<(RecognitionResult Result, double Rank)>(firstPass);
-            foreach (var region in regions)
+            foreach (var region in regions.Where(x => x.Kind != CapturedRegionKind.Tooltip))
             {
                 fallback.AddRange(await ScanRegionAsync(region, primaryOnly: false,
                     useAllLanguageOrders: true, scale: _settings.OcrImageScale,
@@ -72,23 +94,30 @@ public sealed class ScanCoordinator
 
     private static CapturedRegion CreateTightRegion(CapturedRegion source)
     {
-        var width = Math.Min(TightCaptureWidth, source.Image.Width);
-        var height = Math.Min(TightCaptureHeight, source.Image.Height);
+        var width = Math.Min(Math.Max(1,
+            (int)Math.Round(TightCaptureWidth * source.GeometryScaleX)), source.Image.Width);
+        var height = Math.Min(Math.Max(1,
+            (int)Math.Round(TightCaptureHeight * source.GeometryScaleY)), source.Image.Height);
         var targetX = source.TargetScreenPoint?.X - source.Origin.X ?? source.Image.Width / 2;
         var targetY = source.TargetScreenPoint?.Y - source.Origin.Y ?? source.Image.Height / 2;
         var left = Math.Clamp(targetX - width / 2, 0, source.Image.Width - width);
         var top = Math.Clamp(targetY - height / 2, 0, source.Image.Height - height);
         var image = source.Image.Clone(new Rectangle(left, top, width, height), source.Image.PixelFormat);
         return new CapturedRegion(source.Name, image,
-            new Point(source.Origin.X + left, source.Origin.Y + top), source.TargetScreenPoint);
+            new Point(source.Origin.X + left, source.Origin.Y + top),
+            source.TargetScreenPoint, source.Kind,
+            source.GeometryScaleX, source.GeometryScaleY);
     }
 
     private async Task<IReadOnlyList<(RecognitionResult Result, double Rank)>> ScanRegionAsync(
         CapturedRegion region, bool primaryOnly, bool useAllLanguageOrders, int scale,
-        bool parallelVariants, CancellationToken ct)
+        bool parallelVariants, CancellationToken ct, bool preferColor = false)
     {
+        scale = ResolveOcrScale(scale, region);
         IReadOnlyList<Bitmap> variants = primaryOnly
-            ? [OcrImagePreprocessor.CreatePrimaryVariant(region.Image, scale)]
+            ? [preferColor
+                ? OcrImagePreprocessor.CreateColorVariant(region.Image, scale)
+                : OcrImagePreprocessor.CreatePrimaryVariant(region.Image, scale)]
             : OcrImagePreprocessor.CreateVariants(region.Image, scale);
         try
         {
@@ -125,17 +154,22 @@ public sealed class ScanCoordinator
                     (float)((targetScreenPoint.Y - region.Origin.Y) * scaleY))
                 : new PointF(variant.Width / 2f, variant.Height / 2f);
 
-            foreach (var candidate in BuildPositionedCandidates(blocks, scaleX))
+            foreach (var candidate in BuildPositionedCandidates(
+                         blocks, scaleX * region.GeometryScaleX))
             {
                 var (item, score) = _catalog.FindBest(candidate.Text);
                 if (item is null) continue;
-                var distance = DistanceTo(candidate.Bounds, target);
-                var distanceInSourcePixels = distance / Math.Max(scaleX, 0.01);
+                var distanceInReferencePixels = DistanceToInReferencePixels(
+                    candidate.Bounds, target, scaleX, scaleY,
+                    region.GeometryScaleX, region.GeometryScaleY);
+                var maximumDistance = region.Kind == CapturedRegionKind.Tooltip
+                    ? MaximumTooltipDistance : MaximumCursorDistance;
                 if (region.TargetScreenPoint is not null &&
-                    distanceInSourcePixels > MaximumCursorDistance)
+                    distanceInReferencePixels > maximumDistance)
                     continue;
-                var proximity = 1d / (1d + distance / (140d * scaleX));
-                var sourceBonus = region.TargetScreenPoint is not null ? 0.08 : 0;
+                var proximity = 1d / (1d + distanceInReferencePixels / 140d);
+                var sourceBonus = region.Kind == CapturedRegionKind.Tooltip
+                    ? 0.18 : region.TargetScreenPoint is not null ? 0.08 : 0;
                 var rank = score * 0.58 + proximity * 0.34 + sourceBonus;
                 results.Add((new RecognitionResult(
                     candidate.Text, item, score, region.Name), rank));
@@ -151,11 +185,12 @@ public sealed class ScanCoordinator
     }
 
     private static RecognitionResult SelectBest(
-        IReadOnlyList<(RecognitionResult Result, double Rank)> results)
+        IReadOnlyList<(RecognitionResult Result, double Rank)> results,
+        double minimumConfidence = 0.58)
     {
         var best = results.OrderByDescending(x => x.Rank).Select(x => x.Result).FirstOrDefault()
             ?? new RecognitionResult("", null, 0);
-        return best with { Item = best.Confidence >= 0.58 ? best.Item : null };
+        return best with { Item = best.Confidence >= minimumConfidence ? best.Item : null };
     }
 
     private static IReadOnlyList<(string Text, Rectangle Bounds)> BuildPositionedCandidates(
@@ -192,10 +227,25 @@ public sealed class ScanCoordinator
 
     private static double DistanceTo(Rectangle bounds, PointF point)
     {
-        var dx = Math.Max(bounds.Left - point.X, Math.Max(0, point.X - bounds.Right));
-        var dy = Math.Max(bounds.Top - point.Y, Math.Max(0, point.Y - bounds.Bottom));
+        double dx = Math.Max(bounds.Left - point.X, Math.Max(0, point.X - bounds.Right));
+        double dy = Math.Max(bounds.Top - point.Y, Math.Max(0, point.Y - bounds.Bottom));
         return Math.Sqrt(dx * dx + dy * dy);
     }
+
+    private static double DistanceToInReferencePixels(
+        Rectangle bounds, PointF point, double ocrScaleX, double ocrScaleY,
+        double geometryScaleX, double geometryScaleY)
+    {
+        double dx = Math.Max(bounds.Left - point.X, Math.Max(0, point.X - bounds.Right));
+        double dy = Math.Max(bounds.Top - point.Y, Math.Max(0, point.Y - bounds.Bottom));
+        dx /= Math.Max(0.01, ocrScaleX * geometryScaleX);
+        dy /= Math.Max(0.01, ocrScaleY * geometryScaleY);
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static int ResolveOcrScale(int requestedScale, CapturedRegion region)
+        => new ScreenCaptureScale(region.GeometryScaleX, region.GeometryScaleY)
+            .OcrScale(requestedScale);
 
     private static string Normalize(string value) =>
         new(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());

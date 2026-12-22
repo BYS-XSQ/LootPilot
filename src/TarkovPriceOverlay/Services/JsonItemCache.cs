@@ -25,14 +25,18 @@ public sealed class JsonItemCache
             path = Resolve(fallbackPath);
         if (!File.Exists(path)) return null;
         await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<CacheEnvelope>(stream, JsonOptions, ct);
+        var cache = await JsonSerializer.DeserializeAsync<CacheEnvelope>(stream, JsonOptions, ct);
+        if (cache?.Items is not { Count: > 0 }) return null;
+        if (path.EndsWith("-pve.json",StringComparison.OrdinalIgnoreCase) &&
+            cache.Source?.Contains("(PvE)",StringComparison.OrdinalIgnoreCase) != true) return null;
+        return cache;
     }
 
     public async Task SaveAsync(CacheEnvelope envelope, CancellationToken ct = default)
     {
         var path = ResolvePath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = path + ".tmp";
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         await using (var stream = File.Create(temp))
             await JsonSerializer.SerializeAsync(stream, envelope, JsonOptions, ct);
         File.Move(temp, path, true);

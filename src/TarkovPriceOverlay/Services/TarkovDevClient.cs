@@ -10,20 +10,22 @@ public sealed class TarkovDevClient : IPriceDataSource
 {
     private readonly HttpClient _http = CreateHttpClient();
     private readonly string _url;
+    private readonly AppSettings? _settings;
     private readonly Func<bool>? _isAvailable;
 
     public TarkovDevClient(string url) => _url = url;
     public TarkovDevClient(AppSettings settings)
     {
+        _settings = settings;
         _url = settings.ApiUrl;
         _isAvailable = () => !settings.GameMode.Equals("Season", StringComparison.OrdinalIgnoreCase);
     }
-    public string Name => "tarkov.dev";
+    public string Name => _settings == null ? "tarkov.dev" : $"tarkov.dev ({_settings.GameMode})";
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.10.1");
+        var client = new HttpClient(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(60) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.4.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
@@ -32,10 +34,12 @@ public sealed class TarkovDevClient : IPriceDataSource
     {
         if (_isAvailable?.Invoke() == false)
             throw new InvalidOperationException("tarkov.dev 暂不提供独立赛季服经济数据。");
+        if (_settings != null && (_url.TrimEnd('/') == "https://api.tarkov.dev/graphql" || _settings.GameMode.Equals("PvE",StringComparison.OrdinalIgnoreCase)))
+            return await FetchJsonAsync(_settings.GameMode.Equals("PvE",StringComparison.OrdinalIgnoreCase) ? "pve" : "regular", ct);
         const string query = """
         query Items {
           items {
-            id name shortName width height avg24hPrice
+            id name shortName width height avg24hPrice types basePrice
             sellFor { price vendor { name } }
             usedInTasks { id }
             hideoutModules { id }
@@ -56,9 +60,32 @@ public sealed class TarkovDevClient : IPriceDataSource
                 .OrderByDescending(s => s.Price).FirstOrDefault();
             return new ItemPrice(x.Id, x.Name, x.ShortName, x.Width, x.Height,
                 x.Avg24hPrice, bestTrader?.Price, bestTrader?.Vendor.Name,
-                x.UsedInTasks?.Count > 0, x.HideoutModules?.Count > 0);
+                x.UsedInTasks?.Count > 0, x.HideoutModules?.Count > 0, x.Types, x.BasePrice);
         }).ToList() ?? [];
     }
+
+    private async Task<List<ItemPrice>> FetchJsonAsync(string mode, CancellationToken ct)
+    {
+        var url = $"https://json.tarkov.dev/{mode}/items";
+        var translations = (await _http.GetFromJsonAsync<Payload<Dictionary<string,string>>>(url + "_zh",ct))?.Data
+            ?? throw new InvalidDataException("缺少物品中文名称。");
+        var data = (await _http.GetFromJsonAsync<Payload<ItemMap>>(url,ct))?.Data?.Items
+            ?? throw new InvalidDataException("备用源没有物品。");
+        var result = new List<ItemPrice>();
+        foreach (var item in data.Values)
+        {
+            if (!translations.TryGetValue(item.Name,out var name) || string.IsNullOrWhiteSpace(name)) continue;
+            var trader = item.SellToTrader?.MaxBy(x=>x.PriceRub);
+            result.Add(new ItemPrice(item.Id,name,translations.GetValueOrDefault(item.ShortName) ?? name,
+                Math.Max(1,item.Width),Math.Max(1,item.Height),item.LastLowPrice ?? item.Avg24hPrice,
+                trader?.PriceRub,trader == null ? null : "商人",false,false,item.Types,item.BasePrice));
+        }
+        if (result.Count == 0 || !result.Any(i=>i.FleaPrice>0)) throw new InvalidDataException("备用物价为空。");
+        return result;
+    }
+    private sealed record Payload<T>(T Data);
+    private sealed record ItemMap(Dictionary<string,ApiItem> Items);
+    private sealed record Trade(int? PriceRub);
 
     private sealed class GraphResponse
     {
@@ -74,7 +101,11 @@ public sealed class TarkovDevClient : IPriceDataSource
         [JsonPropertyName("shortName")] public string ShortName { get; set; } = "";
         [JsonPropertyName("width")] public int Width { get; set; }
         [JsonPropertyName("height")] public int Height { get; set; }
+        public List<Trade>? SellToTrader {get;set;}
+        public int? LastLowPrice {get;set;}
         [JsonPropertyName("avg24hPrice")] public int? Avg24hPrice { get; set; }
+        [JsonPropertyName("basePrice")] public int? BasePrice { get; set; }
+        [JsonPropertyName("types")] public List<string>? Types { get; set; }
         [JsonPropertyName("sellFor")] public List<ApiSell>? SellFor { get; set; }
         [JsonPropertyName("usedInTasks")] public List<ApiRef>? UsedInTasks { get; set; }
         [JsonPropertyName("hideoutModules")] public List<ApiRef>? HideoutModules { get; set; }

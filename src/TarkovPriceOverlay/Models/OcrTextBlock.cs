@@ -9,4 +9,6 @@ public sealed record DetectedInventoryItem(
     Rectangle ScreenBounds,
     double Confidence,
     string GridKind,
-    string RawText);
+    string RawText,
+    int StackCount = 1,
+    bool StackCountReliable = false);

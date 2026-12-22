@@ -1,0 +1,12 @@
+{
+  "manifestVersion": 1,
+  "id": "lootpilot",
+  "name": "LootPilot",
+  "version": "0.4.0-beta",
+  "executable": "LootPilot.exe",
+  "runtimeArgs": "--runtime",
+  "panelArgs": "--open-ui",
+  "minimumStudioVersion": "0.1.0",
+  "description": "EFT 物品识别、单扫、全背包扫描与行情数据工具。",
+  "capabilities": ["ocr", "inventory-scan", "market-data", "settings"]
+}

@@ -32,7 +32,7 @@ public sealed class EftarkovClient : IPriceDataSource
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.10.16");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.4.0");
         _http.DefaultRequestHeaders.Referrer = new Uri("https://www.eftarkov.com/news/web_209.html");
     }
 
@@ -50,6 +50,9 @@ public sealed class EftarkovClient : IPriceDataSource
         var items = payload.RawApiData?.Data?.Items
             ?? throw new InvalidDataException("eftarkov 响应中没有物品数据。");
 
+        if (items.Count == 0 || (_modeProvider?.Invoke().Equals("PvE", StringComparison.OrdinalIgnoreCase) == true
+            && !string.Equals(payload.Category, "pve_items", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("物价为空或服务器模式不匹配。");
         return items.Select(x =>
         {
             var bestTrader = x.TraderPrices?
@@ -58,12 +61,13 @@ public sealed class EftarkovClient : IPriceDataSource
             return new ItemPrice(
                 x.Id, x.Name, x.ShortName, Math.Max(1, x.Width), Math.Max(1, x.Height),
                 x.LastLowPrice, bestTrader?.PriceRub ?? bestTrader?.Price,
-                bestTrader?.Trader?.Name, false, false);
+                bestTrader?.Trader?.Name, false, false, x.Types, x.BasePrice);
         }).ToList();
     }
 
     private sealed class EftResponse
     {
+        public string? Category {get;set;}
         [JsonPropertyName("raw_api_data")] public RawApiData? RawApiData { get; set; }
     }
     private sealed class RawApiData
@@ -82,6 +86,8 @@ public sealed class EftarkovClient : IPriceDataSource
         [JsonPropertyName("width")] public int Width { get; set; }
         [JsonPropertyName("height")] public int Height { get; set; }
         [JsonPropertyName("lastLowPrice")] public int? LastLowPrice { get; set; }
+        [JsonPropertyName("basePrice")] public int? BasePrice { get; set; }
+        [JsonPropertyName("types")] public List<string>? Types { get; set; }
         [JsonPropertyName("traderPrices")] public List<EftTraderPrice>? TraderPrices { get; set; }
     }
     private sealed class EftTraderPrice

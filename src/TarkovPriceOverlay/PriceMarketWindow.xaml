@@ -1,0 +1,93 @@
+<Window x:Class="TarkovPriceOverlay.PriceMarketWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="LootPilot · 价格行情" Icon="/Assets/LootPilot-icon.png"
+        Width="940" Height="720" MinWidth="780" MinHeight="600"
+        Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource TextBrush}"
+        FontFamily="Microsoft YaHei UI" WindowStartupLocation="CenterOwner">
+  <Grid Margin="22">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="230"/>
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="刷新统计"
+              Click="RefreshButton_Click" Padding="14,7"/>
+      <StackPanel>
+        <TextBlock Text="价格行情" FontSize="24" FontWeight="SemiBold"/>
+        <TextBlock Text="来自本机历史采样的涨跌榜与趋势，不改变现有查价数据源。"
+                   Margin="0,4,0,0" Foreground="{DynamicResource MutedBrush}"/>
+      </StackPanel>
+    </DockPanel>
+    <DockPanel Grid.Row="2" Margin="0,18,0,12">
+      <TextBlock Text="统计范围" Foreground="{DynamicResource MutedBrush}"
+                 VerticalAlignment="Center" Margin="0,0,10,0"/>
+      <Button x:Name="Range24Button" Content="24h" Click="Range24Button_Click"
+              Padding="13,6" Margin="0,0,7,0"/>
+      <Button x:Name="Range7Button" Content="7d" Click="Range7Button_Click"
+              Padding="13,6"/>
+      <TextBlock x:Name="HistoryStatusText" HorizontalAlignment="Right"
+                 Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+    </DockPanel>
+    <Grid Grid.Row="3">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}"
+              BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+              CornerRadius="10" Padding="15">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,10"><TextBlock Text="涨幅榜" FontSize="16"
+              FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/><TextBlock
+              Text="24h / 7d" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right"/></DockPanel>
+          <ListBox x:Name="GainersList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                   SelectionChanged="TrendItem_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,0,7"/></Style></ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate><DataTemplate><Border Background="{DynamicResource TintSurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+              <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock
+                  Text="{Binding CurrentPriceText}" Margin="0,3,0,0" Foreground="{DynamicResource MutedBrush}" FontSize="11"/><TextBlock
+                  Text="{Binding BaselineText}" Foreground="{DynamicResource MutedBrush}" FontSize="10"/></StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding ChangeText}" Foreground="{Binding ChangeBrush}"
+                  FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+              </Grid></Border></DataTemplate></ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Border>
+      <Border Grid.Column="2" Background="{DynamicResource SurfaceBrush}"
+              BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+              CornerRadius="10" Padding="15">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,10"><TextBlock Text="跌幅榜" FontSize="16"
+              FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/><TextBlock
+              Text="按当前范围排序" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right"/></DockPanel>
+          <ListBox x:Name="LosersList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                   SelectionChanged="TrendItem_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,0,7"/></Style></ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate><DataTemplate><Border Background="{DynamicResource TintSurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+              <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock
+                  Text="{Binding CurrentPriceText}" Margin="0,3,0,0" Foreground="{DynamicResource MutedBrush}" FontSize="11"/><TextBlock
+                  Text="{Binding BaselineText}" Foreground="{DynamicResource MutedBrush}" FontSize="10"/></StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding ChangeText}" Foreground="{Binding ChangeBrush}"
+                  FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+              </Grid></Border></DataTemplate></ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Border>
+    </Grid>
+    <Border Grid.Row="4" Margin="0,16,0,0" Background="{DynamicResource SurfaceBrush}"
+            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+            CornerRadius="10" Padding="15">
+      <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,10"><TextBlock x:Name="TrendTitle" Text="选择物品查看历史趋势"
+            FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/><TextBlock
+            x:Name="TrendMetaText" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right"/></DockPanel>
+        <Canvas x:Name="TrendCanvas" Grid.Row="1" Height="165"
+                Background="{DynamicResource TintSurfaceBrush}" SizeChanged="TrendCanvas_SizeChanged"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

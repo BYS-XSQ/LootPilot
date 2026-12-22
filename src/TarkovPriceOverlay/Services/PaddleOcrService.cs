@@ -18,7 +18,19 @@ public sealed class PaddleOcrService : IOcrService, IOcrLayoutService, IDisposab
     private readonly Lazy<RapidOcr> _engine;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public PaddleOcrService() => _engine = new Lazy<RapidOcr>(CreateEngine, true);
+    public PaddleOcrService(PaddleOcrRuntimeOptions? runtimeOptions = null)
+    {
+        var options = runtimeOptions ?? PaddleOcrRuntimeOptions.Default;
+        _engine = new Lazy<RapidOcr>(() => CreateEngine(options), true);
+    }
+
+    public async Task WarmUpAsync(CancellationToken ct = default)
+    {
+        using var image = new Bitmap(96, 48, PixelFormat.Format24bppRgb);
+        using var graphics = Graphics.FromImage(image);
+        graphics.Clear(Color.Black);
+        _ = await RecognizeBlocksAsync(image, ct);
+    }
 
     public async Task<string> RecognizeAsync(Bitmap image, CancellationToken ct = default)
     {
@@ -110,7 +122,7 @@ public sealed class PaddleOcrService : IOcrService, IOcrLayoutService, IDisposab
         }
     }
 
-    private static RapidOcr CreateEngine()
+    private static RapidOcr CreateEngine(PaddleOcrRuntimeOptions runtimeOptions)
     {
         var models = Path.Combine(AppContext.BaseDirectory, "ocr-models");
         var modelSet = RapidOcrModelSet.PPOCRv6Small with
@@ -122,8 +134,12 @@ public sealed class PaddleOcrService : IOcrService, IOcrLayoutService, IDisposab
         };
         var engine = new RapidOcr();
         using var sessionOptions = RapidOcr.GetDefaultSessionOptions();
-        sessionOptions.EnableCpuMemArena = false;
-        sessionOptions.EnableMemoryPattern = false;
+        sessionOptions.EnableCpuMemArena = runtimeOptions.EnableCpuMemoryArena;
+        sessionOptions.EnableMemoryPattern = runtimeOptions.EnableMemoryPattern;
+        if (runtimeOptions.IntraOpThreads > 0)
+            sessionOptions.IntraOpNumThreads = runtimeOptions.IntraOpThreads;
+        if (runtimeOptions.InterOpThreads > 0)
+            sessionOptions.InterOpNumThreads = runtimeOptions.InterOpThreads;
         engine.InitModels(modelSet, sessionOptions);
         return engine;
     }
@@ -133,4 +149,19 @@ public sealed class PaddleOcrService : IOcrService, IOcrLayoutService, IDisposab
         if (_engine.IsValueCreated) _engine.Value.Dispose();
         _gate.Dispose();
     }
+}
+
+public sealed record PaddleOcrRuntimeOptions(
+    bool EnableCpuMemoryArena,
+    bool EnableMemoryPattern,
+    int IntraOpThreads = 0,
+    int InterOpThreads = 0)
+{
+    public static PaddleOcrRuntimeOptions Default { get; } = new(
+        EnableCpuMemoryArena: false,
+        EnableMemoryPattern: true,
+        IntraOpThreads: Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+        InterOpThreads: 1);
+
+    public static PaddleOcrRuntimeOptions Conservative { get; } = new(false, false);
 }

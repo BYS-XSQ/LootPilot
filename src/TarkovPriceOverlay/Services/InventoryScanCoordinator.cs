@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Diagnostics;
 using TarkovPriceOverlay.Configuration;
 using TarkovPriceOverlay.Models;
 
@@ -12,6 +13,9 @@ public sealed class InventoryScanCoordinator
     private readonly IOcrLayoutService _ocr;
     private readonly ItemCatalogService _catalog;
     private readonly AppSettings _settings;
+    private long _ocrTimestampTicks;
+    private long _matchingTimestampTicks;
+    public InventoryScanTimings LastTimings { get; private set; } = InventoryScanTimings.Empty;
 
     public InventoryScanCoordinator(
         ScreenCaptureService capture,
@@ -26,15 +30,26 @@ public sealed class InventoryScanCoordinator
     public async Task<IReadOnlyList<DetectedInventoryItem>> ScanAsync(
         Action? onCaptured = null, CancellationToken ct = default)
     {
+        var captureWatch = Stopwatch.StartNew();
         using var frame = _capture.CaptureCurrentScreen();
+        captureWatch.Stop();
         onCaptured?.Invoke();
-        return await ScanFrameAsync(frame, ct);
+        return await ScanFrameCoreAsync(frame, captureWatch.Elapsed, ct);
     }
 
     public async Task<IReadOnlyList<DetectedInventoryItem>> ScanFrameAsync(
         CapturedRegion frame, CancellationToken ct = default)
+        => await ScanFrameCoreAsync(frame, TimeSpan.Zero, ct);
+
+    private async Task<IReadOnlyList<DetectedInventoryItem>> ScanFrameCoreAsync(
+        CapturedRegion frame, TimeSpan captureElapsed, CancellationToken ct)
     {
+        Interlocked.Exchange(ref _ocrTimestampTicks, 0);
+        Interlocked.Exchange(ref _matchingTimestampTicks, 0);
+        var stageWatch = Stopwatch.StartNew();
         var grids = _grids.Detect(frame.Image);
+        var gridElapsed = stageWatch.Elapsed;
+        stageWatch.Restart();
         var occupiedByGrid = _occupancy.DetectMany(frame.Image, grids)
             .ToDictionary(pair => pair.Key,
                 pair => (IReadOnlySet<(int Column, int Row)>)(pair.Key.Kind == "随身区域"
@@ -43,7 +58,9 @@ public sealed class InventoryScanCoordinator
                        select (column, row)).ToHashSet()
                     : pair.Value.Select(cell =>
                         (cell.CellBounds.X, cell.CellBounds.Y)).ToHashSet()));
-        var mode = _settings.RecognitionMode;
+        var occupancyElapsed = stageWatch.Elapsed;
+        stageWatch.Restart();
+        var mode = _settings.InventoryRecognitionMode;
         IReadOnlyList<DetectedInventoryItem> matches;
         if (mode.Equals("Fast", StringComparison.OrdinalIgnoreCase))
         {
@@ -72,11 +89,35 @@ public sealed class InventoryScanCoordinator
             matches = collected;
         }
 
+        var recognitionElapsed = stageWatch.Elapsed;
+        stageWatch.Restart();
+        var preciseGridBounds = grids
+            .Where(grid => grid.Kind != "随身区域")
+            .Select(grid => new Rectangle(
+                frame.Origin.X + grid.Bounds.X,
+                frame.Origin.Y + grid.Bounds.Y,
+                grid.Bounds.Width,
+                grid.Bounds.Height))
+            .ToArray();
         var strongestPerAnchor = matches
+            // The carried-area pass is a safety net for variable layouts. If
+            // its estimated item centre already lands inside a precise grid,
+            // let that lattice-backed result own the slot instead of drawing a
+            // second, potentially one-cell-shifted label.
+            .Where(item => item.GridKind != "随身区域" ||
+                           !preciseGridBounds.Any(bounds =>
+                               bounds.Contains(
+                                   item.ScreenBounds.Left + item.ScreenBounds.Width / 2,
+                                   item.ScreenBounds.Top + item.ScreenBounds.Height / 2)))
             .GroupBy(x => (x.GridKind, X: x.ScreenBounds.X, Y: x.ScreenBounds.Y))
             .Select(group => group.OrderByDescending(x => x.Confidence).First())
             .ToList();
-        return RemoveOverlappingDuplicates(strongestPerAnchor);
+        var result = RemoveOverlappingDuplicates(strongestPerAnchor);
+        LastTimings = new InventoryScanTimings(captureElapsed, gridElapsed,
+            occupancyElapsed, recognitionElapsed, stageWatch.Elapsed,
+            TimestampTicksToTimeSpan(Interlocked.Read(ref _ocrTimestampTicks)),
+            TimestampTicksToTimeSpan(Interlocked.Read(ref _matchingTimestampTicks)));
+        return result;
     }
 
     private async Task<IReadOnlyList<DetectedInventoryItem>> ScanQualityGridAsync(
@@ -92,7 +133,12 @@ public sealed class InventoryScanCoordinator
         var combined = baseline.Concat(fallback).ToList();
         var unresolved = occupied.Count(cell =>
             !IsCellCovered(frame, grid, cell.Column, cell.Row, combined));
-        if (unresolved >= 2 &&
+        // The missing-cell montage has already retried every unresolved slot at
+        // 4x scale. Re-running the complete grid for only one or two stubborn
+        // cells repeats the most expensive OCR work with little extra coverage.
+        var enhancedPassThreshold = Math.Max(4,
+            (int)Math.Ceiling(occupied.Count * 0.25));
+        if (unresolved >= enhancedPassThreshold &&
             grid.Kind is "弹挂" or "口袋" or "背包" or "安全箱" or "容器")
         {
             var enhanced = await ScanGridAsync(frame, grid,
@@ -122,12 +168,22 @@ public sealed class InventoryScanCoordinator
         using var enhanced = OcrImagePreprocessor.CreatePrimaryVariant(crop, scale);
         var scaleX = enhanced.Width / (double)crop.Width;
         var scaleY = enhanced.Height / (double)crop.Height;
-        var words = neuralOnly && _ocr is HybridOcrService hybrid
-            ? await hybrid.RecognizeNeuralBlocksAsync(enhanced, ct)
-            : _ocr is IConfigurableOcrLayoutService configurable
-                ? await configurable.RecognizeBlocksAsync(enhanced, useAllLanguageOrders, ct)
-                : await _ocr.RecognizeBlocksAsync(enhanced, ct);
+        var ocrStarted = Stopwatch.GetTimestamp();
+        IReadOnlyList<OcrTextBlock> words;
+        try
+        {
+            words = neuralOnly && _ocr is HybridOcrService hybrid
+                ? await hybrid.RecognizeNeuralBlocksAsync(enhanced, ct)
+                : _ocr is IConfigurableOcrLayoutService configurable
+                    ? await configurable.RecognizeBlocksAsync(enhanced, useAllLanguageOrders, ct)
+                    : await _ocr.RecognizeBlocksAsync(enhanced, ct);
+        }
+        finally
+        {
+            Interlocked.Add(ref _ocrTimestampTicks, Stopwatch.GetTimestamp() - ocrStarted);
+        }
 
+        var matchingStarted = Stopwatch.GetTimestamp();
         var candidates = ExpandTextBlocks(words)
         .Where(word => word.Bounds.Width <= grid.CellWidth * scaleX * 1.35 ||
                        !word.Text.Contains(' '))
@@ -151,6 +207,7 @@ public sealed class InventoryScanCoordinator
             var text = string.Join(" ", cellWords.OrderBy(x => x.Word.Bounds.Left)
                 .Select(x => x.Word.Text));
             if (text.Count(char.IsLetterOrDigit) < 2) continue;
+            if (broadCarriedArea && IsCarriedAreaUiLabel(text)) continue;
             var normalizedText = new string(text.ToUpperInvariant()
                 .Where(char.IsLetterOrDigit).ToArray());
             var containsCjk = text.Any(character => character is >= '\u3400' and <= '\u9FFF');
@@ -191,15 +248,93 @@ public sealed class InventoryScanCoordinator
                 ? cell.Key.Column
                 : EstimateAnchorColumn(anchor.Word, item, scaleX, grid);
             var anchorRow = anchor.Word is null ? cell.Key.Row : anchor.Row;
-            var bounds = CreateItemBounds(frame, grid, anchorColumn, anchorRow,
-                item.Width, item.Height);
-            matches.Add(new(item, bounds, combined, grid.Kind, text));
+            var bounds = broadCarriedArea
+                ? CreateBroadItemBounds(frame, grid,
+                    anchor.Word?.Bounds ?? Rectangle.Union(
+                        cellWords[0].Word.Bounds, cellWords[^1].Word.Bounds),
+                    scaleX, scaleY, item.Width, item.Height)
+                : CreateItemBounds(frame, grid, anchorColumn, anchorRow,
+                    item.Width, item.Height);
+            var (stackCount, stackCountReliable) =
+                LootSwapSuggestionService.IsCurrency(item)
+                    ? ReadCurrencyStack(words, frame, grid, bounds, scaleX, scaleY)
+                    : (1, false);
+            matches.Add(new(item, bounds, combined, grid.Kind, text,
+                stackCount, stackCountReliable));
         }
         if (enableCellFallback &&
             grid.Kind is "弹挂" or "口袋" or "背包" or "安全箱")
             matches.AddRange(await ScanUnmatchedCellsBatchAsync(
                 frame, grid, occupied, matches, useHybridOcr: false, ct));
+        Interlocked.Add(ref _matchingTimestampTicks, Stopwatch.GetTimestamp() - matchingStarted);
         return matches;
+    }
+
+    private static (int Count, bool Reliable) ReadCurrencyStack(
+        IReadOnlyList<OcrTextBlock> words,
+        CapturedRegion frame,
+        InventoryGridRegion grid,
+        Rectangle screenBounds,
+        double scaleX,
+        double scaleY)
+    {
+        var localLeft = (screenBounds.Left - frame.Origin.X - grid.Bounds.Left) * scaleX;
+        var localTop = (screenBounds.Top - frame.Origin.Y - grid.Bounds.Top) * scaleY;
+        var localRight = (screenBounds.Right - frame.Origin.X - grid.Bounds.Left) * scaleX;
+        var localBottom = (screenBounds.Bottom - frame.Origin.Y - grid.Bounds.Top) * scaleY;
+        var lowerBand = localTop + (localBottom - localTop) * 0.48;
+
+        foreach (var word in words.OrderByDescending(word => word.Confidence))
+        {
+            var centerX = word.Bounds.Left + word.Bounds.Width / 2d;
+            var centerY = word.Bounds.Top + word.Bounds.Height / 2d;
+            if (centerX < localLeft || centerX > localRight ||
+                centerY < lowerBand || centerY > localBottom) continue;
+            if (word.Text.Contains('/') || word.Text.Any(char.IsLetter)) continue;
+            var digits = string.Concat(word.Text.Where(char.IsDigit));
+            if (digits.Length == 0 || !int.TryParse(digits, out var count) || count <= 1)
+                continue;
+            return (count, true);
+        }
+        return (1, false);
+    }
+
+    private static bool IsCarriedAreaUiLabel(string text)
+    {
+        var compact = string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
+        return compact.Contains("特殊装备栏", StringComparison.OrdinalIgnoreCase) ||
+               compact.Equals("口袋", StringComparison.OrdinalIgnoreCase) ||
+               compact.Equals("背包", StringComparison.OrdinalIgnoreCase) ||
+               compact.Equals("安全箱", StringComparison.OrdinalIgnoreCase) ||
+               compact.Contains("战术胸挂", StringComparison.OrdinalIgnoreCase) ||
+               compact.Equals("弹挂", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Rectangle CreateBroadItemBounds(
+        CapturedRegion frame,
+        InventoryGridRegion grid,
+        Rectangle textBounds,
+        double scaleX,
+        double scaleY,
+        int itemWidth,
+        int itemHeight)
+    {
+        // Tarkov draws the short name along the top edge of the item's
+        // rightmost cell. Unlike a synthetic 8x13 lattice, this remains true
+        // when taller equipment shifts pockets, backpacks and secure containers.
+        var localRight = textBounds.Right / Math.Max(0.01, scaleX) + 4;
+        var localTop = textBounds.Top / Math.Max(0.01, scaleY) - 3;
+        var width = Math.Max(1, (int)Math.Round(itemWidth * grid.CellWidth));
+        var height = Math.Max(1, (int)Math.Round(itemHeight * grid.CellHeight));
+        var left = grid.Bounds.Left + (int)Math.Round(localRight) - width;
+        var top = grid.Bounds.Top + (int)Math.Round(localTop);
+        left = Math.Clamp(left, grid.Bounds.Left, Math.Max(grid.Bounds.Left, grid.Bounds.Right - width));
+        top = Math.Clamp(top, grid.Bounds.Top, Math.Max(grid.Bounds.Top, grid.Bounds.Bottom - height));
+        return Rectangle.FromLTRB(
+            frame.Origin.X + left,
+            frame.Origin.Y + top,
+            frame.Origin.X + Math.Min(grid.Bounds.Right, left + width),
+            frame.Origin.Y + Math.Min(grid.Bounds.Bottom, top + height));
     }
 
     private HashSet<(int Column, int Row)> DetectOccupiedCells(
@@ -225,7 +360,7 @@ public sealed class InventoryScanCoordinator
             .ToList();
         if (missing.Count == 0) return [];
 
-        var scale = Math.Max(4, _settings.OcrImageScale);
+        var scale = Math.Max(3, _settings.OcrImageScale);
         var sourceBandHeight = Math.Max(18, (int)Math.Round(grid.CellHeight * 0.48));
         var tileWidth = Math.Max(8, (int)Math.Ceiling(grid.CellWidth * scale));
         var tileHeight = Math.Max(8, sourceBandHeight * scale);
@@ -239,8 +374,13 @@ public sealed class InventoryScanCoordinator
         const int maximumTilesPerBatch = 12;
         const int tilesPerRow = 3;
         var results = new List<DetectedInventoryItem>();
-        foreach (var batch in missing.Chunk(maximumTilesPerBatch))
+        foreach (var candidates in missing.Chunk(maximumTilesPerBatch))
         {
+            // Earlier batches can identify a multi-cell item. Its remaining
+            // cells no longer need another OCR pass.
+            var batch = candidates.Where(cell => !IsCellCovered(
+                frame, grid, cell.Column, cell.Row, results)).ToArray();
+            if (batch.Length == 0) continue;
             var batchRows = (int)Math.Ceiling(batch.Length / (double)tilesPerRow);
             using var montage = new Bitmap(
                 strideWidth * Math.Min(tilesPerRow, batch.Length),
@@ -269,11 +409,21 @@ public sealed class InventoryScanCoordinator
                 }
             }
 
-            var blocks = useHybridOcr && _ocr is IConfigurableOcrLayoutService configurable
-                ? await configurable.RecognizeBlocksAsync(montage, true, ct)
-                : _ocr is HybridOcrService hybrid
-                    ? await hybrid.RecognizeNeuralBlocksAsync(montage, ct)
-                    : await _ocr.RecognizeBlocksAsync(montage, ct);
+            var ocrStarted = Stopwatch.GetTimestamp();
+            IReadOnlyList<OcrTextBlock> blocks;
+            try
+            {
+                blocks = useHybridOcr && _ocr is IConfigurableOcrLayoutService configurable
+                    ? await configurable.RecognizeBlocksAsync(montage, true, ct)
+                    : _ocr is HybridOcrService hybrid
+                        ? await hybrid.RecognizeNeuralBlocksAsync(montage, ct)
+                        : await _ocr.RecognizeBlocksAsync(montage, ct);
+            }
+            finally
+            {
+                Interlocked.Add(ref _ocrTimestampTicks, Stopwatch.GetTimestamp() - ocrStarted);
+            }
+            var matchingStarted = Stopwatch.GetTimestamp();
             var cells = blocks.Where(block => block.Text.Any(char.IsLetterOrDigit))
                 .GroupBy(block => Math.Clamp(
                     ((block.Bounds.Top + block.Bounds.Height / 2) / strideHeight) * tilesPerRow +
@@ -293,6 +443,8 @@ public sealed class InventoryScanCoordinator
                     CreateItemBounds(frame, grid, column, row, item.Width, item.Height),
                     confidence, grid.Kind, text));
             }
+            Interlocked.Add(ref _matchingTimestampTicks,
+                Stopwatch.GetTimestamp() - matchingStarted);
         }
         return results;
     }
@@ -466,19 +618,39 @@ public sealed class InventoryScanCoordinator
     private static double Luma(Color color) =>
         color.R * 0.299 + color.G * 0.587 + color.B * 0.114;
 
+    private static TimeSpan TimestampTicksToTimeSpan(long ticks) =>
+        TimeSpan.FromSeconds(ticks / (double)Stopwatch.Frequency);
+
     private static IReadOnlyList<DetectedInventoryItem> RemoveOverlappingDuplicates(
         IReadOnlyList<DetectedInventoryItem> items)
     {
         var kept = new List<DetectedInventoryItem>();
-        foreach (var candidate in items.OrderByDescending(item => item.Confidence))
+        // Prefer precise lattice-backed results over the broad carried-area
+        // fallback when both passes recognized the same visible item.
+        foreach (var candidate in items
+                     .OrderBy(item => item.GridKind == "随身区域" ? 1 : 0)
+                     .ThenByDescending(item => item.Confidence))
         {
             var duplicate = kept.Any(existing =>
-                existing.GridKind == candidate.GridKind &&
                 existing.Item.Id.Equals(candidate.Item.Id, StringComparison.OrdinalIgnoreCase) &&
-                OverlapRatio(existing.ScreenBounds, candidate.ScreenBounds) >= 0.5);
+                (OverlapRatio(existing.ScreenBounds, candidate.ScreenBounds) >= 0.35 ||
+                 CentersAreNear(existing.ScreenBounds, candidate.ScreenBounds,
+                     Math.Max(24, Math.Min(existing.ScreenBounds.Width,
+                         candidate.ScreenBounds.Width) * 0.55))));
             if (!duplicate) kept.Add(candidate);
         }
         return kept;
+    }
+
+    private static bool CentersAreNear(Rectangle first, Rectangle second, double maximumDistance)
+    {
+        var firstX = first.Left + first.Width / 2d;
+        var firstY = first.Top + first.Height / 2d;
+        var secondX = second.Left + second.Width / 2d;
+        var secondY = second.Top + second.Height / 2d;
+        var dx = firstX - secondX;
+        var dy = firstY - secondY;
+        return Math.Sqrt(dx * dx + dy * dy) <= maximumDistance;
     }
 
     private static double OverlapRatio(Rectangle first, Rectangle second)
@@ -582,4 +754,24 @@ public sealed class InventoryScanCoordinator
         }
     }
 
+}
+
+public sealed record InventoryScanTimings(
+    TimeSpan Capture,
+    TimeSpan GridDetection,
+    TimeSpan OccupancyDetection,
+    TimeSpan Recognition,
+    TimeSpan PostProcessing,
+    TimeSpan Ocr,
+    TimeSpan Matching)
+{
+    public static InventoryScanTimings Empty { get; } = new(
+        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero,
+        TimeSpan.Zero, TimeSpan.Zero);
+
+    public string ToDisplayText() =>
+        $"截图 {Capture.TotalSeconds:0.00} / 网格 {GridDetection.TotalSeconds:0.00} / " +
+        $"占用 {OccupancyDetection.TotalSeconds:0.00} / OCR {Ocr.TotalSeconds:0.00} / " +
+        $"匹配 {Matching.TotalSeconds:0.00} / 识别总计 {Recognition.TotalSeconds:0.00} / " +
+        $"整理 {PostProcessing.TotalSeconds:0.00}秒";
 }

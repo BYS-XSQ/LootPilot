@@ -7,6 +7,8 @@ public sealed class AppSettings
     public string GameMode { get; set; } = "PvP";
     public string Theme { get; set; } = "极夜蓝";
     public string RecognitionMode { get; set; } = "Balanced";
+    public string SingleRecognitionMode { get; set; } = "Fast";
+    public string InventoryRecognitionMode { get; set; } = "Parallel";
     public string Hotkey { get; set; } = "Alt+Q";
     public string InventoryHotkey { get; set; } = "Alt+W";
     public string ApiUrl { get; set; } = "https://api.tarkov.dev/graphql";
@@ -24,6 +26,12 @@ public sealed class AppSettings
     public string? FixedOverlayScreen { get; set; }
     public int InventoryOverlayDurationMs { get; set; } = 8000;
     public int MinimumDisplayPrice { get; set; } = 0;
+    public bool EnableSwapSuggestions { get; set; } = true;
+    public int MinimumSwapGain { get; set; } = 10_000;
+    public bool ShowPriceVolatility { get; set; } = true;
+    public int VolatilityThresholdPercent { get; set; } = 10;
+    public int IntelligenceCenterLevel { get; set; } = 0;
+    public int HideoutManagementLevel { get; set; } = 0;
     public string TesseractPath { get; set; } = "ocr/tesseract.exe";
     public string TessdataPath { get; set; } = "ocr/tessdata";
     public string TesseractLanguage { get; set; } = "eng+chi_sim";
@@ -33,7 +41,6 @@ public sealed class AppSettings
     public string DisplayScalingMode { get; set; } = "Auto";
     public int GameUiScalePercent { get; set; } = 100;
     public bool EnableLocalGridCalibration { get; set; } = true;
-
     public string EffectiveEftarkovApiUrl
     {
         get
