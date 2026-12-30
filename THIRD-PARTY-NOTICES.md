@@ -2,6 +2,10 @@
 
 LootPilot includes or depends on the following third-party software and model assets. Their licenses apply to those components independently of LootPilot's MIT license.
 
+## Item thumbnails
+
+LootPilot requests item thumbnails from https://assets.tarkov.dev/ by item ID. These images are not included in this distribution.
+
 ## RapidOcrNet 3.0.0
 
 - Project/package: <https://www.nuget.org/packages/RapidOcrNet/3.0.0>

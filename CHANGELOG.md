@@ -1,5 +1,12 @@
 # Changelog
 
+## BETA 0.5.0
+
+- 扫描结果集中显示总估值、市场价、商人价和每格价值。点击物品可查看 24 小时或 7 天行情。
+- 单物品识别和整屏扫描均可从面板启动。点击后窗口暂时收起，约 2 秒后识别。原有快捷键继续可用。
+- 顶栏可直接切换 PvP、PvE 和赛季服。查价和收藏共用输入框，各页切换不再改变窗口大小。
+- 新增「萤石」深色主题。老用户可在「设置」中切换。物品图标按物品 ID 从 tarkov.dev 加载，图标缺失时仍可查价。
+
 ## BETA 0.3.5 - 2026-09-15
 
 - Added flea-market fee and estimated net proceeds using item base prices and hideout reduction levels.

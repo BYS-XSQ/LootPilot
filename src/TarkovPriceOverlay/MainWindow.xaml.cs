@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         PriceHistoryService priceHistory, AniPilotEventClient aniPilotEvents)
     {
         InitializeComponent();
+        ManualInput.TextChanged += (_,_) => FavoriteStatusText.Text = "";
         ManualInput.KeyDown += (_,e) => { if(e.Key==Key.Enter) { e.Handled=true; ManualTest_Click(ManualInput,e); } };
         ConfigureFavoriteStrip();
         (_settings, _catalog, _coordinator, _inventoryCoordinator, _history, _favorites) =
@@ -72,7 +73,7 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        SaveSettingsButton.IsEnabled=RefreshButton.IsEnabled=false;
+        ModePicker.IsEnabled=ScanActions.IsEnabled=SaveSettingsButton.IsEnabled=RefreshButton.IsEnabled=false;
         string? hotkeyWarning = null;
         try
         {
@@ -104,7 +105,7 @@ public partial class MainWindow : Window
             await NotifyPricesAsync();
         }
         catch (Exception ex) { ShowError(ex); }
-        finally {SaveSettingsButton.IsEnabled=RefreshButton.IsEnabled=true;}
+        finally {ModePicker.IsEnabled=ScanActions.IsEnabled=SaveSettingsButton.IsEnabled=RefreshButton.IsEnabled=true;}
     }
 
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -113,7 +114,7 @@ public partial class MainWindow : Window
         {
             while (source is not null)
             {
-                if (source is WpfButton) return;
+                if (source is WpfButton or System.Windows.Controls.ComboBox or ToggleButton) return;
                 source = VisualTreeHelper.GetParent(source);
             }
         }
@@ -171,7 +172,7 @@ public partial class MainWindow : Window
 
     private async Task ScanAsync()
     {
-        if (_busy) return;
+        if (_busy || _waitingForCapture) return;
         _busy = true;
         ScanFeedbackWindow? feedback = null;
         CloseScanOverlays();
@@ -195,7 +196,7 @@ public partial class MainWindow : Window
 
     private async Task ScanInventoryAsync()
     {
-        if (_busy) return;
+        if (_busy || _waitingForCapture) return;
         _busy = true;
         ScanFeedbackWindow? feedback = null;
         CloseScanOverlays();
@@ -207,6 +208,7 @@ public partial class MainWindow : Window
             var items = await _aniPilotEvents.RunScanAsync(() => _inventoryCoordinator.ScanAsync(
                 () => feedback = ShowFeedback("正在扫描并读取物价…")));
             stopwatch.Stop();
+            ShowScanRows(items.Select(row => row.Item).ToList());
             if (items.Count == 0)
             {
                 LastResultText.Text = "整屏扫描完成，但没有找到足够可靠的物品名称。 · " +
@@ -299,8 +301,8 @@ public partial class MainWindow : Window
         InventoryRecognitionFast.IsChecked = _settings.InventoryRecognitionMode.Equals("Fast", StringComparison.OrdinalIgnoreCase);
         InventoryRecognitionParallel.IsChecked = _settings.InventoryRecognitionMode.Equals("Parallel", StringComparison.OrdinalIgnoreCase);
         InventoryRecognitionBalanced.IsChecked = InventoryRecognitionFast.IsChecked != true && InventoryRecognitionParallel.IsChecked != true;
-        var themeButton = new[] { ThemeMist, ThemeNight, ThemeMint, ThemeSand, ThemeMono }
-            .FirstOrDefault(x => Equals(x.Tag, _settings.Theme)) ?? ThemeNight;
+        var themeButton = new[] { ThemeFlare, ThemeMist, ThemeNight, ThemeMint, ThemeSand, ThemeMono }
+            .FirstOrDefault(x => Equals(x.Tag, _settings.Theme)) ?? ThemeFlare;
         themeButton.IsChecked = true;
         _loadingSettings = false;
         UpdateModeBadge();
@@ -340,11 +342,15 @@ public partial class MainWindow : Window
         OptionsScroll.ScrollToTop();
         if (page=="Market") MarketView.Activate();
         if (page=="Help") RefreshReport();
-        if (WindowState==WindowState.Normal && new[]{542,380,590}.Any(h=>Math.Abs(ActualHeight-h)<2 || Math.Abs(Height-h)<2))
-            Height=page=="Keys"?380:page is "Help" or "Config"?590:542;
+        Reveal(page switch {
+            "Quests" => QuestPage, "Market" => MarketPage, "Config" => ConfigPanel,
+            "Keys" => KeysPanel, "Help" => HelpPage, _ => PricePage
+        });
     }
 
-    private async void SaveSettings_Click(object sender, RoutedEventArgs e)
+    private async void SaveSettings_Click(object sender, RoutedEventArgs e) => await ApplySettingsAsync();
+
+    private async Task ApplySettingsAsync(string? onlyMode = null)
     {
         if (_busy) {StatusText.Text="请等待当前操作完成后再保存";return;}
         _busy=true;
@@ -367,40 +373,44 @@ public partial class MainWindow : Window
         var oldLocalCalibration = _settings.EnableLocalGridCalibration;
         try
         {
-            var single = GlobalHotkey.Normalize(HotkeyInput.Text.Trim());
-            var inventory = GlobalHotkey.Normalize(InventoryHotkeyInput.Text.Trim());
-            if (single.Equals(inventory, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("两个快捷键不能相同。");
-            if (!int.TryParse(MinimumPriceInput.Text.Trim(), out var minimumPrice) || minimumPrice < 0)
-                throw new InvalidOperationException("最低显示价值必须是大于或等于 0 的整数。");
-            if (!int.TryParse(MinimumSwapGainInput.Text.Trim(), out var minimumSwapGain) || minimumSwapGain < 0)
-                throw new InvalidOperationException("最低换入收益必须是大于或等于 0 的整数。");
-            var volatilityThreshold = ReadVolatilityThreshold();
-            if (!int.TryParse(_hideoutManagementInput.Text.Trim(), out var management) ||
-                management is < 0 or > 50)
-                throw new InvalidOperationException("藏身处管理等级必须是 0～50 的整数。");
+            if (onlyMode != null) _settings.GameMode = onlyMode;
+            else
+            {
+                var single = GlobalHotkey.Normalize(HotkeyInput.Text.Trim());
+                var inventory = GlobalHotkey.Normalize(InventoryHotkeyInput.Text.Trim());
+                if (single.Equals(inventory, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("两个快捷键不能相同。");
+                if (!int.TryParse(MinimumPriceInput.Text.Trim(), out var minimumPrice) || minimumPrice < 0)
+                    throw new InvalidOperationException("最低显示价值必须是大于或等于 0 的整数。");
+                if (!int.TryParse(MinimumSwapGainInput.Text.Trim(), out var minimumSwapGain) || minimumSwapGain < 0)
+                    throw new InvalidOperationException("最低换入收益必须是大于或等于 0 的整数。");
+                var volatilityThreshold = ReadVolatilityThreshold();
+                if (!int.TryParse(_hideoutManagementInput.Text.Trim(), out var management) ||
+                    management is < 0 or > 50)
+                    throw new InvalidOperationException("藏身处管理等级必须是 0～50 的整数。");
 
-            _settings.Hotkey = single;
-            _settings.InventoryHotkey = inventory;
-            _settings.GameMode = SeasonMode.IsChecked == true ? "Season"
-                : PveMode.IsChecked == true ? "PvE" : "PvP";
-            _settings.SingleRecognitionMode = SingleRecognitionFast.IsChecked == true ? "Fast"
-                : SingleRecognitionParallel.IsChecked == true ? "Parallel" : "Balanced";
-            _settings.InventoryRecognitionMode = InventoryRecognitionFast.IsChecked == true ? "Fast"
-                : InventoryRecognitionParallel.IsChecked == true ? "Parallel" : "Balanced";
-            _settings.MinimumDisplayPrice = minimumPrice;
-            _settings.EnableSwapSuggestions = EnableSwapSuggestions.IsChecked == true;
-            _settings.MinimumSwapGain = minimumSwapGain;
-            _settings.ShowPriceVolatility = ShowPriceVolatility.IsChecked == true;
-            _settings.VolatilityThresholdPercent = volatilityThreshold;
-            _settings.IntelligenceCenterLevel = Math.Clamp(_intelligenceCenterInput.SelectedIndex, 0, 3);
-            _settings.HideoutManagementLevel = management;
-            _settings.UseFixedOverlayPosition = FixedOverlayPosition.IsChecked == true;
-            _settings.DisplayScalingMode = DisplayScalingModeInput.SelectedValue?.ToString() ?? "Auto";
-            if (!int.TryParse(GameUiScaleInput.SelectedValue?.ToString(), out var gameUiScale))
-                gameUiScale = 100;
-            _settings.GameUiScalePercent = Math.Clamp(gameUiScale, 70, 130);
-            _settings.EnableLocalGridCalibration = EnableLocalGridCalibration.IsChecked == true;
+                _settings.Hotkey = single;
+                _settings.InventoryHotkey = inventory;
+                _settings.GameMode = SeasonMode.IsChecked == true ? "Season"
+                    : PveMode.IsChecked == true ? "PvE" : "PvP";
+                _settings.SingleRecognitionMode = SingleRecognitionFast.IsChecked == true ? "Fast"
+                    : SingleRecognitionParallel.IsChecked == true ? "Parallel" : "Balanced";
+                _settings.InventoryRecognitionMode = InventoryRecognitionFast.IsChecked == true ? "Fast"
+                    : InventoryRecognitionParallel.IsChecked == true ? "Parallel" : "Balanced";
+                _settings.MinimumDisplayPrice = minimumPrice;
+                _settings.EnableSwapSuggestions = EnableSwapSuggestions.IsChecked == true;
+                _settings.MinimumSwapGain = minimumSwapGain;
+                _settings.ShowPriceVolatility = ShowPriceVolatility.IsChecked == true;
+                _settings.VolatilityThresholdPercent = volatilityThreshold;
+                _settings.IntelligenceCenterLevel = Math.Clamp(_intelligenceCenterInput.SelectedIndex, 0, 3);
+                _settings.HideoutManagementLevel = management;
+                _settings.UseFixedOverlayPosition = FixedOverlayPosition.IsChecked == true;
+                _settings.DisplayScalingMode = DisplayScalingModeInput.SelectedValue?.ToString() ?? "Auto";
+                if (!int.TryParse(GameUiScaleInput.SelectedValue?.ToString(), out var gameUiScale))
+                    gameUiScale = 100;
+                _settings.GameUiScalePercent = Math.Clamp(gameUiScale, 70, 130);
+                _settings.EnableLocalGridCalibration = EnableLocalGridCalibration.IsChecked == true;
+            }
             _settings.Save();
             if (App.IsPanelMode)
             {
@@ -409,12 +419,15 @@ public partial class MainWindow : Window
             }
             else RegisterHotkeys();
             UpdateModeBadge();
+            SyncModeChoices();
             StatusText.Text = "设置已保存并应用";
             LastResultText.Text = $"{GameModeText()} 数据 · 单扫 {RecognitionModeText(_settings.SingleRecognitionMode)} · 整屏 {RecognitionModeText(_settings.InventoryRecognitionMode)} · " +
                                   $"{_settings.Hotkey} 单物品 · {_settings.InventoryHotkey} 整屏";
 
             if (!previousMode.Equals(_settings.GameMode, StringComparison.OrdinalIgnoreCase))
             {
+                ShowScanRows([]);
+                MarketView.SelectItem(null);
                 StatusText.Text = $"正在切换到 {GameModeText()} 物价…";
                 await _priceHistory.LoadAsync();
                 _ = _priceHistory.SyncAsync();
@@ -429,6 +442,8 @@ public partial class MainWindow : Window
                     : _catalog.Count > 0 ? $"{GameModeText()} 刷新失败，使用同服缓存 · {_catalog.UpdatedAt?.ToLocalTime():g}"
                     : $"{GameModeText()} 接口暂不可用，且没有该模式的缓存";
                 if (refreshed) await NotifyPricesAsync();
+                if (MarketPage.IsVisible) MarketView.Activate();
+                if (QuestPage.IsVisible) OpenQuests();
             }
         }
         catch (Exception ex)
@@ -436,6 +451,7 @@ public partial class MainWindow : Window
             _settings.Hotkey = oldSingle;
             _settings.InventoryHotkey = oldInventory;
             _settings.GameMode = previousMode;
+            if (onlyMode != null) ShowScanRows([]);
             _settings.SingleRecognitionMode = oldSingleRecognitionMode;
             _settings.InventoryRecognitionMode = oldInventoryRecognitionMode;
             _settings.MinimumDisplayPrice = oldMinimumPrice;
@@ -477,7 +493,10 @@ public partial class MainWindow : Window
 
     private void UpdateModeBadge()
     {
-        ModeBadge.Text = $"{GameModeText()} 数据";
+        _syncingMode = true;
+        ModePicker.SelectedIndex = _settings.GameMode switch { "Season" => 2, "PvE" => 1, _ => 0 };
+        _syncingMode = false;
+        if (ScanResults.ItemsSource == null || ScanResults.Items.Count == 0) ScanMeta.Text = GameModeText();
         HotkeyRun.Text = _settings.Hotkey;
         InventoryHotkeyRun.Text = _settings.InventoryHotkey;
     }
@@ -589,7 +608,12 @@ public partial class MainWindow : Window
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){ReportStatus.Text="保存失败，请换个文件夹";}
     }
 
-    private void ManualTest_Click(object sender, RoutedEventArgs e) => ShowResult(_coordinator.MatchText(ManualInput.Text));
+    private void ManualTest_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(ManualInput.Text)) { ManualInput.Focus(); return; }
+        if (_busy) { StatusText.Text = "操作进行中，请稍候"; return; }
+        ShowResult(_coordinator.MatchText(ManualInput.Text.Trim()));
+    }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
@@ -613,8 +637,10 @@ public partial class MainWindow : Window
 
     private void ShowResult(RecognitionResult result)
     {
+        ShowScanRows(result.Item == null ? [] : [result.Item]);
         if (result.Item is null)
         {
+            EmptyMessage.Text = "未匹配到物资";
             LastResultText.Text = $"未找到可靠匹配（{result.Confidence:P0}）。OCR：{result.RawText}";
             return;
         }
@@ -685,16 +711,18 @@ public partial class MainWindow : Window
         FavoriteCountText.Text = $"{_favoriteItems.Count} 件收藏";
         FavoriteEmptyState.Visibility = _favoriteItems.Count == 0
             ? Visibility.Visible : Visibility.Collapsed;
-        _favoriteOverflowButton.Visibility = _favoriteItems.Count > 3
+        _favoriteOverflowButton.Visibility = _favoriteItems.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         _favoriteOverflowButton.Content = _favoriteItems.Count > 3
-            ? $"… +{_favoriteItems.Count - 3}" : "…";
-        if (_favoriteItems.Count <= 3) _favoriteOverflowPopup.IsOpen = false;
+            ? $"+{_favoriteItems.Count - 3}" : "管理";
+        if (_favoriteItems.Count == 0) _favoriteOverflowPopup.IsOpen = false;
     }
 
     private async void AddFavorite_Click(object sender, RoutedEventArgs e)
     {
-        var query = FavoriteInput.Text.Trim();
+        if (_busy) return;
+        var query = ManualInput.Text.Trim();
+        FavoriteStatusText.Text = "";
         if (query.Length == 0)
         {
             FavoriteStatusText.Text = "请输入物品中文名、英文名或简称。";
@@ -714,7 +742,6 @@ public partial class MainWindow : Window
         _favoriteIds.Add(item.Id);
         await _favorites.SaveAsync(_favoriteIds);
         await LoadFavoritesAsync();
-        FavoriteInput.Clear();
         FavoriteStatusText.Text = $"已收藏 {item.Name} · 匹配度 {score:P0}";
     }
 
@@ -736,12 +763,6 @@ public partial class MainWindow : Window
         FavoriteStatusText.Text = "已从收藏中移除。";
     }
 
-    private void FavoriteInput_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        AddFavorite_Click(sender, e);
-        e.Handled = true;
-    }
 
     private void FavoriteOverflow_Click(object sender, RoutedEventArgs e)
         => _favoriteOverflowPopup.IsOpen = !_favoriteOverflowPopup.IsOpen;
@@ -760,7 +781,7 @@ public partial class MainWindow : Window
             """);
         FavoritesList.ItemTemplate = (DataTemplate)XamlReader.Parse("""
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-              <Border Width="112" Height="62" Background="{DynamicResource TintSurfaceBrush}"
+              <Border Width="106" Height="62" Background="{DynamicResource TintSurfaceBrush}"
                       BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                       CornerRadius="8" Padding="7" Margin="0,0,6,0" ToolTip="{Binding Name}">
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition/></Grid.ColumnDefinitions>

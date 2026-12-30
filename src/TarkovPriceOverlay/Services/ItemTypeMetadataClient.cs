@@ -36,7 +36,7 @@ public sealed class ItemTypeMetadataClient
             Timeout = TimeSpan.FromSeconds(20)
         };
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.4.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.5.0");
     }
 
     public async Task<List<ItemPrice>> EnrichAsync(List<ItemPrice> items,

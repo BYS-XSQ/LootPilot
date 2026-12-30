@@ -26,6 +26,15 @@ public partial class PriceMarketView : WpfUserControl
     public void Configure(ItemCatalogService catalog, PriceHistoryService history)
         => (_catalog, _history) = (catalog, history);
 
+    public void SelectItem(ItemPrice? item)
+    {
+        GainersList.SelectedIndex = LosersList.SelectedIndex = -1;
+        _selectedItemId = item?.Id;
+        TrendTitle.Text = item?.Name ?? "";
+        TrendTitle.ToolTip = item?.Name;
+        RenderTrend();
+    }
+
     public void Activate()
     {
         if(_loading){_reload=true;return;}

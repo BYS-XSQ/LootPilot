@@ -5,7 +5,7 @@ namespace TarkovPriceOverlay.Configuration;
 public sealed class AppSettings
 {
     public string GameMode { get; set; } = "PvP";
-    public string Theme { get; set; } = "极夜蓝";
+    public string Theme { get; set; } = "萤石";
     public string RecognitionMode { get; set; } = "Balanced";
     public string SingleRecognitionMode { get; set; } = "Fast";
     public string InventoryRecognitionMode { get; set; } = "Parallel";

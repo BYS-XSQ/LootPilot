@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "lootpilot",
   "name": "LootPilot",
-  "version": "0.4.0-beta",
+  "version": "0.5.0-beta",
   "executable": "LootPilot.exe",
   "runtimeArgs": "--runtime",
   "panelArgs": "--open-ui",

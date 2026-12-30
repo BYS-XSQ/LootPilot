@@ -1,7 +1,7 @@
 param([string]$Runtime = "win-x64")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$version = "BETA-0.4.0"
+$version = "BETA-0.5.0"
 $out = Join-Path $root "artifacts\LootPilot-$version-$Runtime"
 $archive = Join-Path $root "artifacts\LootPilot-$version-$Runtime.zip"
 if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }

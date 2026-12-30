@@ -32,7 +32,7 @@ public sealed class EftarkovClient : IPriceDataSource
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.4.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.5.0");
         _http.DefaultRequestHeaders.Referrer = new Uri("https://www.eftarkov.com/news/web_209.html");
     }
 

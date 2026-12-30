@@ -25,7 +25,7 @@ public sealed class TarkovDevClient : IPriceDataSource
     private static HttpClient CreateHttpClient()
     {
         var client = new HttpClient(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(60) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.4.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("LootPilot/0.5.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
